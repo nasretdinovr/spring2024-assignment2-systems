@@ -48,6 +48,9 @@ def test_train_bpe():
             )
             for merge_token_1, merge_token_2 in gpt2_reference_merges
         ]
+    print(merges[:100])
+    print(reference_merges[:100])
+
     assert merges == reference_merges
 
     # Compare the vocab to the expected output vocab
@@ -62,4 +65,8 @@ def test_train_bpe():
     # Rather than checking that the vocabs exactly match (since they could
     # have been constructed differently, we'll make sure that the vocab keys and values match)
     assert set(vocab.keys()) == set(reference_vocab.keys())
+    
+    print(set(reference_vocab.values()) - set(vocab.values()))
+    print(set(vocab.values()) - set(reference_vocab.values()))
+
     assert set(vocab.values()) == set(reference_vocab.values())
