@@ -2,10 +2,21 @@
 from __future__ import annotations
 
 import os
+import regex as re
+import collections
 from typing import IO, BinaryIO, Iterable, Optional, Type
 
+import logging
 import numpy.typing as npt
 import torch
+
+logging.basicConfig(level=logging.DEBUG,)
+log = logging.getLogger()
+
+def to_bytes(x):
+    if isinstance(x, int):
+        return bytes([x])   # convert single int → 1-byte bytes
+    return x                  # already bytes
 
 
 def run_positionwise_feedforward(
@@ -569,4 +580,82 @@ def run_train_bpe(
                 representing that <token1> was merged with <token2>.
                 Merges are ordered by order of creation.
     """
-    raise NotImplementedError
+    def merge(pre_token_counter: dict[int, tuple[int, ...]], pair: tuple[int, int], new_index: int, counts: dict[int, tuple[bytes, bytes]]) -> dict[int, tuple[int, ...]]:
+        new_pre_token_counter: dict[int, tuple[int, ...]] = {}
+
+        for pre_token, pre_token_amount in pre_token_counter.items():
+            new_pre_token = []
+            i = 0
+            while i < len(pre_token):
+                if i + 1 < len(pre_token) and pre_token[i] == pair[0] and pre_token[i + 1] == pair[1]:
+                    new_pre_token.append(to_bytes(pre_token[i]) + to_bytes(pre_token[i+1]))
+                    # print(pair)
+                    # print(counts[pair])
+                    counts.pop((pre_token[i], pre_token[i+1]), None)
+                    if i - 1 >= 0:
+                        counts[(pre_token[i-1], pre_token[i])] -= pre_token_amount
+
+                        counts[(pre_token[i-1], (to_bytes(pre_token[i]) + to_bytes(pre_token[i+1])))] += pre_token_amount
+                    if i + 2 < len(pre_token):
+                        counts[(pre_token[i+1], pre_token[i+2])] -= pre_token_amount
+                        counts[((to_bytes(pre_token[i]) + to_bytes(pre_token[i+1])), pre_token[i+2])] += pre_token_amount
+                    i += 2
+                else:
+                    new_pre_token.append(to_bytes(pre_token[i]))
+                    i += 1
+            new_pre_token_counter[tuple(new_pre_token)] = pre_token_amount
+
+        return new_pre_token_counter, counts
+
+
+    PAT = r"""'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"""
+
+    if vocab_size < 257:
+        raise ValueError(f"Vocabulary size should be greater than 256, got {vocab_size}")
+    
+    if not os.path.isfile(input_path):
+        raise ValueError(f"Input file doesn't exist or it is a dir {input_path}")
+    else:
+        with open(input_path, "r") as f:
+            text_data = f.readlines()
+    
+    text_data = "".join([x.strip() for x in text_data])
+
+    vocab: dict[int, bytes] = {x: bytes([x]) for x in range(256)}
+    initial_vocab_len = len(vocab)
+
+    merges: list[tuple[bytes, bytes]] = []
+
+    pre_tokens = re.findall(PAT, text_data)
+    pre_tokens = [tuple(bytes([x]) for x in pre_token.encode('utf-8')) for pre_token in pre_tokens]
+    pre_token_counter = collections.Counter(pre_tokens)
+
+    # Count number of occutences of each pair of tokens in pre_tokens
+    counts = collections.defaultdict(int)
+    for pre_token, pre_token_amount in pre_token_counter.items():
+        for byte1, byte2 in zip(pre_token, pre_token[1:]):
+            counts[(byte1, byte2)] += pre_token_amount
+    
+
+    for i in range(vocab_size - initial_vocab_len - len(special_tokens)):
+        # Find the most common pair            
+        pair = max(counts, key=lambda x: (counts[x], x))
+
+        # Merge that pair
+        new_index = initial_vocab_len + i
+
+        merges.append(pair)
+        vocab[new_index] = to_bytes(pair[0]) + to_bytes(pair[1])
+
+        pre_token_counter, counts = merge(pre_token_counter, pair, new_index, counts)
+
+    vocab = vocab | {i + len(vocab): x.encode("utf-8") for i, x in enumerate(special_tokens)}
+    return vocab, merges
+
+
+if __name__ == "__main__":
+    input_path = "./tests/fixtures/corpus.en"
+    vocab, merges = run_train_bpe(input_path, 500, special_tokens=["<|endoftext|>"])
+
+    
+
